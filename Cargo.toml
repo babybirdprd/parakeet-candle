@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 ort-candle = "0.2.0+0.9"
-hf-hub = "0.3.2"
+hf-hub = "0.4.1"
 anyhow = "1.0"
 hound = "3.5.1"
 candle-core = "0.9.1" # Updating to match ort-candle dependency

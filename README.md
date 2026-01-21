@@ -4,10 +4,14 @@ A Rust implementation of NVIDIA's Parakeet TDT 0.6B speech-to-text model using [
 
 ## Features
 
-- **High-Quality Transcription**: Correctly implements TDT greedy decoding with multiple tokens per frame.
-- **Word-Level Timestamps**: Provides start and end times for every token/word in the transcription.
-- **Fast Inference**: Uses `candle` for efficient CPU (and potentially GPU) execution.
-- **Easy Setup**: Automatically downloads models from HuggingFace Hub or uses local files.
+- **Multilingual Transcription**: Supports 25+ European languages via the Parakeet TDT v3 model.
+- **High-Quality Transcription**: Implements the Token-and-Duration Transducer (TDT) greedy decoding algorithm, allowing multiple tokens per frame.
+- **Advanced Timestamp Modes**:
+  - **Tokens**: Raw token-level timestamps (most detailed).
+  - **Words**: Groups subword tokens into logical words.
+  - **Sentences**: Groups words into sentences based on punctuation (., !, ?).
+- **Fast Execution**: Pure Rust implementation leveraging `candle` for efficient inference.
+- **Zero Configuration**: Automatically handles model downloads from HuggingFace Hub.
 
 ## Quick Start
 
@@ -15,53 +19,44 @@ A Rust implementation of NVIDIA's Parakeet TDT 0.6B speech-to-text model using [
 # Build
 cargo build --release
 
-# Transcribe an audio file
+# Transcribe with default v3 multilingual model (Sentences mode)
 cargo run --release --bin transcribe -- path/to/audio.wav
 
-# Or directly:
-./target/release/transcribe.exe path/to/audio.wav
-```
+# Switch between v2 (English) and v3 (Multilingual)
+cargo run --release --bin transcribe -- path/to/audio.wav --model v2
+cargo run --release --bin transcribe -- path/to/audio.wav --model v3
 
-The first run will download model files from HuggingFace Hub (~2.4GB for encoder).
+# Transcribe with specific timestamp mode
+cargo run --release --bin transcribe -- path/to/audio.wav --mode words
+```
 
 ## Project Structure
 
 ```text
 src/
-├── main.rs          # Initial entry point
-├── lib.rs           # Library exports (ParakeetModel, TranscriptionResult)
-├── model.rs         # ParakeetModel - encoder + decoder pipeline with TDT logic
-├── onnx.rs          # Custom ONNX evaluator (simple_eval) with op implementations
-├── audio.rs         # Feature extraction (mel spectrograms)
-├── token.rs         # Vocabulary/tokenization
+├── lib.rs           # Library entry point
+├── model.rs         # TDT model & decoding logic
+├── timestamps.rs    # Timestamp grouping (Tokens, Words, Sentences)
+├── audio.rs         # Feature extraction (Spectrograms)
+├── onnx.rs          # Custom ONNX operator implementations
+├── token.rs         # Tokenizer & Vocab
 └── bin/
-    └── transcribe.rs      # Primary CLI transcription tool
+    └── transcribe.rs      # Main CLI tool
 ```
 
-## Model Files
+## How it Works
 
-Uses `istupakov/parakeet-tdt-0.6b-v2-onnx` from HuggingFace:
-- `encoder-model.onnx` + `.data` (~2.4GB) - Audio encoder
-- `decoder_joint-model.onnx` - Token decoder
-- `vocab.txt` - Token vocabulary
+### TDT Decoding
+The Parakeet TDT model predicts both a token and a duration (number of frames to skip). This implementation correctly handles the "stay" behavior, where multiple tokens can be emitted from the same encoder frame before advancing.
 
-Files are cached by `hf-hub` or can be placed in a local `model/` directory.
+### Timing Calculation
+Timestamps are derived from:
+- **Encoder Stride**: 8x subsampling.
+- **Hop Length**: 160 samples (10ms at 16kHz).
+- **Sample Rate**: 16,000 Hz.
 
-## Dependencies
-
-- `candle-core`, `candle-onnx`, `candle-nn` - Tensor ops and ONNX loading
-- `hf-hub` - Model downloads
-- `hound` - WAV file reading
-- `rustfft` - FFT for mel spectrogram extraction
-
-## Key Technical Details
-
-### TDT Greedy Decoding
-Unlike standard CTC, the Token-and-Duration Transducer (TDT) allows emitting multiple tokens from a single encoder frame. This implementation stays on the same frame until a blank token is detected, at which point it advances using the predicted duration.
-
-### Word-Level Timestamps
-Timestamps are calculated using the 8x encoder subsampling and the 160-sample hop length (10ms at 16kHz). The start time of a token is derived from the encoder frame index where it was emitted.
+## Hardware Support
+Currently optimized for CPU. Metal/CUDA support can be enabled via `candle` features in `Cargo.toml`.
 
 ## License
-
-This project is licensed under the MIT License.
+MIT
