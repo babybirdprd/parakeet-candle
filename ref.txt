@@ -1,0 +1,1 @@
+cargo download parakeet-rs --extract --output parakeet-rs-ref

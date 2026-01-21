@@ -1,0 +1,11 @@
+/target/
+/model/
+*.onnx
+*.data
+/parakeet-rs-ref/
+vocab.txt
+ref_v2.wav
+.env
+.idea/
+.vscode/
+Cargo.lock
