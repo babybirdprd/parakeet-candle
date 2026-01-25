@@ -34,6 +34,8 @@ pub struct ModelConfig {
 pub struct ParakeetModel {
     encoder: candle_onnx::onnx::ModelProto,
     decoder: candle_onnx::onnx::ModelProto,
+    encoder_weights: HashMap<String, Tensor>,
+    decoder_weights: HashMap<String, Tensor>,
     tokenizer: Tokenizer,
     feature_extractor: FeatureExtractor,
     device: Device,
@@ -55,9 +57,17 @@ impl ParakeetModel {
 
         let model_dir = config.encoder_path.parent().unwrap().to_path_buf();
 
+        println!("Pre-loading weights to {:?}...", config.device);
+        let encoder_weights =
+            crate::onnx::load_graph_initializers(&encoder, &config.device, Some(&model_dir))?;
+        let decoder_weights =
+            crate::onnx::load_graph_initializers(&decoder, &config.device, Some(&model_dir))?;
+
         Ok(Self {
             encoder,
             decoder,
+            encoder_weights,
+            decoder_weights,
             tokenizer,
             feature_extractor,
             device: config.device.clone(),
@@ -99,17 +109,22 @@ impl ParakeetModel {
         let diff = features.broadcast_sub(&mean)?;
         let var = diff.sqr()?.mean_keepdim(2)?;
         let std = (var + 1e-5)?.sqrt()?;
-        let features = diff.broadcast_div(&std)?;
+        let features = diff.broadcast_div(&std)?.to_device(&self.device)?;
 
         let length_val = features.dim(2)? as i64;
         let length = Tensor::from_vec(vec![length_val], (1,), &self.device)?;
 
         // 3. Run Encoder
-        let mut enc_inputs = HashMap::new();
+        let mut enc_inputs = self.encoder_weights.clone();
         enc_inputs.insert("audio_signal".to_string(), features);
         enc_inputs.insert("length".to_string(), length);
 
-        let enc_outputs_map = simple_eval(&self.encoder, enc_inputs, Some(&self.model_dir))?;
+        let enc_outputs_map = simple_eval(
+            &self.encoder,
+            enc_inputs,
+            &self.device,
+            Some(&self.model_dir),
+        )?;
         let encoded = enc_outputs_map
             .get("outputs")
             .context("Missing encoder output")?;
@@ -141,14 +156,19 @@ impl ParakeetModel {
             let targets = Tensor::from_vec(vec![last_token], (1, 1), &self.device)?;
             let target_length = Tensor::from_vec(vec![1i64], (1,), &self.device)?;
 
-            let mut dec_inputs = HashMap::new();
+            let mut dec_inputs = self.decoder_weights.clone();
             dec_inputs.insert("encoder_outputs".to_string(), enc_t);
             dec_inputs.insert("targets".to_string(), targets);
             dec_inputs.insert("target_length".to_string(), target_length);
             dec_inputs.insert("input_states_1".to_string(), state_1.clone());
             dec_inputs.insert("input_states_2".to_string(), state_2.clone());
 
-            let dec_outputs = simple_eval(&self.decoder, dec_inputs, Some(&self.model_dir))?;
+            let dec_outputs = simple_eval(
+                &self.decoder,
+                dec_inputs,
+                &self.device,
+                Some(&self.model_dir),
+            )?;
 
             let logits = dec_outputs
                 .get("outputs")

@@ -74,7 +74,7 @@ impl AttrOwned for Tensor {
             .t
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("attribute {} missing tensor", attr.name))?;
-        load_tensor(t, None)
+        load_tensor(t, &Device::Cpu, None)
     }
 }
 
@@ -120,7 +120,12 @@ fn get_attr_opt_owned<T: AttrOwned>(node: &onnx::NodeProto, name: &str) -> Resul
     }
 }
 
-fn create_tensor_from_bytes(data: &[u8], onnx_type: i32, dims: &[usize]) -> Result<Tensor> {
+fn create_tensor_from_bytes(
+    data: &[u8],
+    onnx_type: i32,
+    dims: &[usize],
+    device: &Device,
+) -> Result<Tensor> {
     let dt = DataType::try_from(onnx_type).unwrap();
     let elem_count: usize = dims.iter().product();
     let mut data_vec = data.to_vec();
@@ -144,7 +149,7 @@ fn create_tensor_from_bytes(data: &[u8], onnx_type: i32, dims: &[usize]) -> Resu
                 .chunks_exact(4)
                 .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
                 .collect();
-            Ok(Tensor::from_vec(data, dims, &Device::Cpu)?)
+            Ok(Tensor::from_vec(data, dims, device)?)
         }
         DataType::Int32 => {
             let data: Vec<i32> = data
@@ -152,35 +157,34 @@ fn create_tensor_from_bytes(data: &[u8], onnx_type: i32, dims: &[usize]) -> Resu
                 .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
                 .collect();
             let data: Vec<i64> = data.iter().map(|&x| x as i64).collect();
-            Ok(Tensor::from_vec(data, dims, &Device::Cpu)?)
+            Ok(Tensor::from_vec(data, dims, device)?)
         }
         DataType::Int64 => {
             let data: Vec<i64> = data
                 .chunks_exact(8)
                 .map(|c| i64::from_le_bytes(c.try_into().unwrap()))
                 .collect();
-            Ok(Tensor::from_vec(data, dims, &Device::Cpu)?)
+            Ok(Tensor::from_vec(data, dims, device)?)
         }
         DataType::Double => {
             let data: Vec<f64> = data
                 .chunks_exact(8)
                 .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
                 .collect();
-            Ok(Tensor::from_vec(data, dims, &Device::Cpu)?)
+            Ok(Tensor::from_vec(data, dims, device)?)
         }
         DataType::Uint8 | DataType::Bool => {
             let data: Vec<u8> = data.to_vec();
             if dt == DataType::Uint8 {
                 let data: Vec<f32> = data.iter().map(|&x| x as f32).collect();
-                Ok(Tensor::from_vec(data, dims, &Device::Cpu)?)
+                Ok(Tensor::from_vec(data, dims, device)?.to_dtype(candle_core::DType::F16)?)
             } else {
-                Ok(Tensor::from_vec(data, dims, &Device::Cpu)?)
+                Ok(Tensor::from_vec(data, dims, device)?)
             }
         }
         DataType::Int8 => {
-            // data is &[u8] representing i8 bytes
             let data: Vec<f32> = data.iter().map(|&x| x as i8 as f32).collect();
-            Ok(Tensor::from_vec(data, dims, &Device::Cpu)?)
+            Ok(Tensor::from_vec(data, dims, device)?.to_dtype(candle_core::DType::F16)?)
         }
         _ => anyhow::bail!("Unsupported tensor creation from bytes for type {:?}", dt),
     }
@@ -233,11 +237,11 @@ fn lstm_core(
         Tensor::zeros((batch_size, hidden_size), x.dtype(), x.device())?
     };
 
-    let x_flat = x.flatten(0, 1)?; // [S*B, I]
+    let x_flat = x.flatten(0, 1)?.contiguous()?; // [S*B, I]
     let x_w = if w.dim(0)? == input_size {
-        x_flat.matmul(&w)? // w is [I, 4H]
+        x_flat.matmul(&w.contiguous()?)? // w is [I, 4H]
     } else {
-        x_flat.matmul(&w.t()?)? // w is [4H, I]
+        x_flat.matmul(&w.t()?.contiguous()?)? // w is [4H, I]
     };
     let x_w = x_w.reshape((seq_len, batch_size, four_h))?; // [S, B, 4*H]
 
@@ -259,7 +263,7 @@ fn lstm_core(
     for t in 0..seq_len {
         let xt_w = x_w.narrow(0, t, 1)?.squeeze(0)?; // [B, 4*H]
 
-        let ht_r = h.matmul(&r_mat)?; // [B, 4*H]
+        let ht_r = h.matmul(&r_mat.contiguous()?)?; // [B, 4*H]
 
         let mut gates = (xt_w + ht_r)?;
         if let Some(ref wb_t) = wb {
@@ -288,7 +292,7 @@ fn lstm_core(
     Ok((y, h_last, c_last))
 }
 
-pub fn load_tensor(t: &TensorProto, base_path: Option<&Path>) -> Result<Tensor> {
+pub fn load_tensor(t: &TensorProto, device: &Device, base_path: Option<&Path>) -> Result<Tensor> {
     let dims: Vec<usize> = t.dims.iter().map(|&x| x as usize).collect();
     let external_data_location = t.external_data.iter().find(|kv| kv.key == "location");
 
@@ -329,38 +333,33 @@ pub fn load_tensor(t: &TensorProto, base_path: Option<&Path>) -> Result<Tensor> 
         } else {
             file.read_to_end(&mut data)?;
         }
-        return create_tensor_from_bytes(&data, t.data_type, &dims);
+        return create_tensor_from_bytes(&data, t.data_type, &dims, device);
     }
 
     if !t.raw_data.is_empty() {
-        return create_tensor_from_bytes(&t.raw_data, t.data_type, &dims);
+        return create_tensor_from_bytes(&t.raw_data, t.data_type, &dims, device);
     }
 
     match DataType::try_from(t.data_type) {
-        Ok(DataType::Float) if !t.float_data.is_empty() => Ok(Tensor::from_slice(
-            &t.float_data,
-            dims.as_slice(),
-            &Device::Cpu,
-        )?),
-        Ok(DataType::Double) if !t.double_data.is_empty() => Ok(Tensor::from_slice(
-            &t.double_data,
-            dims.as_slice(),
-            &Device::Cpu,
-        )?),
-        Ok(DataType::Int64) if !t.int64_data.is_empty() => Ok(Tensor::from_slice(
-            &t.int64_data,
-            dims.as_slice(),
-            &Device::Cpu,
-        )?),
+        Ok(DataType::Float) if !t.float_data.is_empty() => {
+            Ok(Tensor::from_slice(&t.float_data, dims.as_slice(), device)?)
+        }
+        Ok(DataType::Double) if !t.double_data.is_empty() => {
+            Ok(Tensor::from_slice(&t.double_data, dims.as_slice(), device)?)
+        }
+        Ok(DataType::Int64) if !t.int64_data.is_empty() => {
+            Ok(Tensor::from_slice(&t.int64_data, dims.as_slice(), device)?)
+        }
         Ok(DataType::Int32) if !t.int32_data.is_empty() => {
             let data = t.int32_data.iter().map(|v| *v as i64).collect::<Vec<_>>();
-            Ok(Tensor::from_vec(data, dims.as_slice(), &Device::Cpu)?)
+            Ok(Tensor::from_vec(data, dims.as_slice(), device)?)
         }
         Ok(DataType::Int8) | Ok(DataType::Uint8) if !t.int32_data.is_empty() => {
             let data = t.int32_data.iter().map(|v| *v as f32).collect::<Vec<_>>();
-            Ok(Tensor::from_vec(data, dims.as_slice(), &Device::Cpu)?)
+            Ok(Tensor::from_vec(data, dims.as_slice(), device)?
+                .to_dtype(candle_core::DType::F16)?)
         }
-        _ => create_tensor_from_bytes(&t.raw_data, t.data_type, &dims),
+        _ => create_tensor_from_bytes(&t.raw_data, t.data_type, &dims, device),
     }
 }
 
@@ -396,6 +395,7 @@ fn broadcast_shape_from_many(shapes: &[&[usize]]) -> Result<Vec<usize>> {
 fn simple_eval_(
     graph: &GraphProto,
     values: &mut HashMap<String, Value>,
+    device: &Device,
     base_path: Option<&Path>,
 ) -> Result<()> {
     let graph_outputs: HashSet<String> = graph.output.iter().map(|o| o.name.clone()).collect();
@@ -410,7 +410,7 @@ fn simple_eval_(
 
     for t in graph.initializer.iter() {
         if !values.contains_key(&t.name) {
-            let tensor = load_tensor(t, base_path)?;
+            let tensor = load_tensor(t, device, base_path)?;
             values.insert(t.name.to_string(), tensor);
         }
     }
@@ -447,7 +447,10 @@ fn simple_eval_(
             "MatMul" => {
                 let a = get(&node.input[0])?;
                 let b = get(&node.input[1])?;
-                values.insert(node.output[0].clone(), a.broadcast_matmul(&b)?);
+                values.insert(
+                    node.output[0].clone(),
+                    a.contiguous()?.broadcast_matmul(&b.contiguous()?)?,
+                );
             }
             "Equal" => {
                 let a = get(&node.input[0])?;
@@ -550,13 +553,12 @@ fn simple_eval_(
                     .iter()
                     .map(|&x| x as usize)
                     .collect::<Vec<_>>();
-                let value = get_attr_opt_owned::<Tensor>(node, "value")?.unwrap_or(Tensor::zeros(
-                    (1,),
-                    DType::F32,
-                    &Device::Cpu,
-                )?);
-                let out = Tensor::ones(dims.as_slice(), value.dtype(), &Device::Cpu)?
-                    .broadcast_mul(&value)?;
+                let value = get_attr_opt_owned::<Tensor>(node, "value")?
+                    .map(|t| t.to_device(device))
+                    .transpose()?
+                    .unwrap_or(Tensor::zeros((1,), DType::F32, device)?);
+                let out =
+                    Tensor::ones(dims.as_slice(), value.dtype(), device)?.broadcast_mul(&value)?;
                 values.insert(node.output[0].clone(), out);
             }
             "Gather" => {
@@ -583,7 +585,7 @@ fn simple_eval_(
             "Shape" => {
                 let data = get(&node.input[0])?;
                 let dims: Vec<i64> = data.dims().iter().map(|&d| d as i64).collect();
-                let out = Tensor::from_vec(dims.clone(), dims.len(), &Device::Cpu)?;
+                let out = Tensor::from_vec(dims.clone(), dims.len(), device)?;
                 values.insert(node.output[0].clone(), out);
             }
             "Range" => {
@@ -595,13 +597,13 @@ fn simple_eval_(
                         let s = start.to_scalar::<f32>()?;
                         let l = limit.to_scalar::<f32>()?;
                         let d = delta.to_scalar::<f32>()?;
-                        Tensor::arange_step(s, l, d, &Device::Cpu)?
+                        Tensor::arange_step(s, l, d, device)?
                     }
                     DType::I64 => {
                         let s = start.to_scalar::<i64>()?;
                         let l = limit.to_scalar::<i64>()?;
                         let d = delta.to_scalar::<i64>()?;
-                        Tensor::arange_step(s, l, d, &Device::Cpu)?
+                        Tensor::arange_step(s, l, d, device)?
                     }
                     dt => anyhow::bail!("Unsupported Range dtype {:?}", dt),
                 };
@@ -798,7 +800,7 @@ fn simple_eval_(
                         }
                     }
                     let indices_tensor =
-                        Tensor::from_vec(indices.clone(), (indices.len(),), &Device::Cpu)?;
+                        Tensor::from_vec(indices.clone(), (indices.len(),), device)?;
                     out = out.index_select(&indices_tensor, axis)?;
                 }
                 values.insert(node.output[0].clone(), out);
@@ -933,8 +935,11 @@ fn simple_eval_(
                     } else {
                         Tensor::zeros_like(&s)?
                     };
-                    // W is loaded as F32. (W - zp) * scale
-                    w.broadcast_sub(&zp)?.broadcast_mul(&s)?
+                    // Ensure F32 for math
+                    let w_f32 = w.to_dtype(DType::F32)?;
+                    let zp_f32 = zp.to_dtype(DType::F32)?;
+                    let s_f32 = s.to_dtype(DType::F32)?;
+                    w_f32.broadcast_sub(&zp_f32)?.broadcast_mul(&s_f32)?
                 } else {
                     w.clone()
                 };
@@ -946,7 +951,10 @@ fn simple_eval_(
                     } else {
                         Tensor::zeros_like(&s)?
                     };
-                    r.broadcast_sub(&zp)?.broadcast_mul(&s)?
+                    let r_f32 = r.to_dtype(DType::F32)?;
+                    let zp_f32 = zp.to_dtype(DType::F32)?;
+                    let s_f32 = s.to_dtype(DType::F32)?;
+                    r_f32.broadcast_sub(&zp_f32)?.broadcast_mul(&s_f32)?
                 } else {
                     r.clone()
                 };
@@ -980,7 +988,7 @@ fn simple_eval_(
             }
             "Constant" => {
                 let value = get_attr_opt_owned::<Tensor>(node, "value")?.unwrap();
-                values.insert(node.output[0].clone(), value);
+                values.insert(node.output[0].clone(), value.to_device(device)?);
             }
             "DequantizeLinear" => {
                 let x = get(&node.input[0])?;
@@ -991,15 +999,14 @@ fn simple_eval_(
                     None
                 };
 
+                let x_f32 = x.to_dtype(DType::F32)?;
                 let x_val = if let Some(zp) = zero_point {
-                    x.broadcast_sub(&zp)?
+                    x_f32.broadcast_sub(&zp.to_dtype(DType::F32)?)?
                 } else {
-                    x.clone()
+                    x_f32
                 };
 
-                // x is (x_int - zp) * scale
-                // Since we load int8/uint8 as f32, x is already float-like but holds integer values (or close to them).
-                let out = x_val.broadcast_mul(&scale)?;
+                let out = x_val.broadcast_mul(&scale.to_dtype(DType::F32)?)?;
                 values.insert(node.output[0].clone(), out);
             }
             "DynamicQuantizeLinear" => {
@@ -1020,8 +1027,8 @@ fn simple_eval_(
                 let zero_point = (0.0 - min / scale).round().clamp(0.0, 255.0) as u8;
 
                 // Quantize: y = clamp(round(x / scale + zero_point), 0, 255)
-                let scale_t = Tensor::new(&[scale], &Device::Cpu)?;
-                let zp_t = Tensor::new(&[zero_point as f32], &Device::Cpu)?;
+                let scale_t = Tensor::new(&[scale], device)?;
+                let zp_t = Tensor::new(&[zero_point as f32], device)?;
 
                 let y = x.broadcast_div(&scale_t)?.broadcast_add(&zp_t)?;
                 let y = y.round()?.clamp(0.0, 255.0)?;
@@ -1046,18 +1053,20 @@ fn simple_eval_(
                 };
 
                 // (A - A_zp) * (B - B_zp)
+                let a_f32 = a.to_dtype(DType::F32)?;
                 let a_val = if let Some(zp) = a_zp {
-                    a.broadcast_sub(&zp)?
+                    a_f32.broadcast_sub(&zp.to_dtype(DType::F32)?)?
                 } else {
-                    a.clone()
+                    a_f32
                 };
+                let b_f32 = b.to_dtype(DType::F32)?;
                 let b_val = if let Some(zp) = b_zp {
-                    b.broadcast_sub(&zp)?
+                    b_f32.broadcast_sub(&zp.to_dtype(DType::F32)?)?
                 } else {
-                    b.clone()
+                    b_f32
                 };
 
-                let out = a_val.broadcast_matmul(&b_val)?;
+                let out = a_val.contiguous()?.broadcast_matmul(&b_val.contiguous()?)?;
                 // Output is i32 usually, but we keep F32 as per our mapping?
                 // Wait, MatMulInteger output is Int32.
                 // DataType::Int32 maps to DType::I64 in load_tensor?
@@ -1108,16 +1117,18 @@ fn simple_eval_(
                 } else {
                     1
                 };
-
+                // Similar to MatMulInteger
+                let x_f32 = x.to_dtype(DType::F32)?;
                 let x_val = if let Some(zp) = x_zp {
-                    x.broadcast_sub(&zp)?
+                    x_f32.broadcast_sub(&zp.to_dtype(DType::F32)?)?
                 } else {
-                    x.clone()
+                    x_f32
                 };
+                let w_f32 = w.to_dtype(DType::F32)?;
                 let w_val = if let Some(zp) = w_zp {
-                    w.broadcast_sub(&zp)?
+                    w_f32.broadcast_sub(&zp.to_dtype(DType::F32)?)?
                 } else {
-                    w.clone()
+                    w_f32
                 };
 
                 // Check rank
@@ -1148,12 +1159,38 @@ fn simple_eval_(
 pub fn simple_eval(
     model: &ModelProto,
     mut inputs: HashMap<String, Value>,
+    device: &Device,
     base_path: Option<&Path>,
 ) -> Result<HashMap<String, Value>> {
     let graph = model
         .graph
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("no graph"))?;
-    simple_eval_(graph, &mut inputs, base_path)?;
+
+    // Ensure all inputs are on the target device
+    for (_name, value) in inputs.iter_mut() {
+        if value.device().location() != device.location() {
+            *value = value.to_device(device)?;
+        }
+    }
+
+    simple_eval_(graph, &mut inputs, device, base_path)?;
     Ok(inputs)
+}
+
+pub fn load_graph_initializers(
+    model: &ModelProto,
+    device: &Device,
+    base_path: Option<&Path>,
+) -> Result<HashMap<String, Value>> {
+    let graph = model
+        .graph
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no graph"))?;
+    let mut initializers = HashMap::new();
+    for t in graph.initializer.iter() {
+        let tensor = load_tensor(t, device, base_path)?;
+        initializers.insert(t.name.to_string(), tensor);
+    }
+    Ok(initializers)
 }

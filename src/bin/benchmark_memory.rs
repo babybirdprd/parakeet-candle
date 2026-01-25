@@ -59,7 +59,7 @@ fn main() -> Result<()> {
         let _start_rss = sys.process(pid).unwrap().memory() / 1024 / 1024; // Bytes -> MB
 
         let start_time = Instant::now();
-        let _ = model.transcribe(Path::new(&temp_wav), TimestampMode::Sentences)?;
+        let _ = model.transcribe_wav(Path::new(&temp_wav), TimestampMode::Sentences)?;
         let elapsed = start_time.elapsed().as_secs_f32();
 
         sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
