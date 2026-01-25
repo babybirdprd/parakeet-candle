@@ -4,14 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ort-candle = "0.2.0+0.9"
 hf-hub = "0.4.1"
 anyhow = "1.0"
 hound = "3.5.1"
-candle-core = "0.9.1" # Updating to match ort-candle dependency
+candle-core = { version = "0.9.1", features = ["cuda"] }
 candle-onnx = "0.9.1"
 tracing-subscriber = "0.3.22"
-candle-nn = "0.9.1"
+candle-nn = { version = "0.9.1", features = ["cuda"] }
 rustfft = "6.4.1"
 rubato = "1.0.0"
 rand = "0.8.5"
+sysinfo = "0.33.1"

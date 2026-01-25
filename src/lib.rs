@@ -1,10 +1,10 @@
 pub mod audio;
 pub mod model;
 mod onnx;
-pub mod token;
 pub mod timestamps;
+pub mod token;
 
 pub use model::ParakeetModel;
-pub use model::{TranscriptionResult, TimedToken};
-pub use timestamps::TimestampMode;
+pub use model::{ModelConfig, TimedToken, TranscriptionResult};
 pub use onnx::simple_eval;
+pub use timestamps::TimestampMode;

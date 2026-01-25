@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
-use parakeet_candle::{ParakeetModel, TimestampMode};
+use candle_core::Device;
+use parakeet_candle::{ModelConfig, ParakeetModel, TimestampMode};
 use std::env;
 use std::path::PathBuf;
 
@@ -7,7 +8,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         eprintln!(
-            "Usage: {} <audio_file.wav> [--mode tokens|words|sentences] [--model slug_or_version]",
+            "Usage: {} <audio_file.wav> [--mode tokens|words|sentences] [--model slug_or_version] [--cuda] [--int8]",
             args[0]
         );
         std::process::exit(1);
@@ -16,6 +17,8 @@ fn main() -> Result<()> {
 
     let mut mode = TimestampMode::Sentences;
     let mut model_slug = "istupakov/parakeet-tdt-0.6b-v3-onnx".to_string();
+    let mut use_cuda = false;
+    let mut use_int8 = false;
 
     let mut i = 2;
     while i < args.len() {
@@ -49,11 +52,26 @@ fn main() -> Result<()> {
                     i += 1;
                 }
             }
+            "--cuda" => {
+                use_cuda = true;
+                i += 1;
+            }
+            "--int8" => {
+                use_int8 = true;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
 
-    let model_dir = if std::path::Path::new("model")
+    // Check for local folders first (v2, v3, model)
+    let model_dir = if model_slug.contains("v2") && std::path::Path::new("v2").exists() {
+        println!("Using local 'v2' directory.");
+        PathBuf::from("v2")
+    } else if model_slug.contains("v3") && std::path::Path::new("v3").exists() {
+        println!("Using local 'v3' directory.");
+        PathBuf::from("v3")
+    } else if std::path::Path::new("model")
         .join("encoder-model.onnx")
         .exists()
     {
@@ -66,11 +84,23 @@ fn main() -> Result<()> {
             .build()?;
         let repo = api.model(model_slug);
 
-        // Ensure all files are present
-        let encoder_path = repo.get("encoder-model.onnx")?;
-        let _encoder_data_path = repo.get("encoder-model.onnx.data")?;
-        let _decoder_path = repo.get("decoder_joint-model.onnx")?;
-        let _vocab_path = repo.get("vocab.txt")?;
+        // Download standard files (we will select specific ones later if needed)
+        // If int8 is requested, we might need to fetch them if not local?
+        // But parakeet-tdt-0.6b-v3-onnx repo has them.
+        let enc_name = if use_int8 {
+            "encoder-model.int8.onnx"
+        } else {
+            "encoder-model.onnx"
+        };
+        let _dec_name = if use_int8 {
+            "decoder_joint-model.int8.onnx"
+        } else {
+            "decoder_joint-model.onnx"
+        };
+
+        let encoder_path = repo.get(enc_name)?;
+        // repo.get(dec_name)?; // Fetch decoder
+        // repo.get("vocab.txt")?;
 
         encoder_path
             .parent()
@@ -78,8 +108,48 @@ fn main() -> Result<()> {
             .to_path_buf()
     };
 
-    println!("Loading model from {:?}...", model_dir);
-    let model = ParakeetModel::load(&model_dir)?;
+    println!("Model Directory: {:?}", model_dir);
+
+    // Resolve filenames
+    let encoder_filename = if use_int8 {
+        "encoder-model.int8.onnx"
+    } else {
+        "encoder-model.onnx"
+    };
+    let decoder_filename = if use_int8 {
+        "decoder_joint-model.int8.onnx"
+    } else {
+        "decoder_joint-model.onnx"
+    };
+
+    let encoder_path = model_dir.join(encoder_filename);
+    let decoder_path = model_dir.join(decoder_filename);
+    let vocab_path = model_dir.join("vocab.txt");
+
+    if !encoder_path.exists() {
+        anyhow::bail!("Encoder model not found at {:?}", encoder_path);
+    }
+    if !decoder_path.exists() {
+        anyhow::bail!("Decoder model not found at {:?}", decoder_path);
+    }
+
+    let device = if use_cuda {
+        Device::new_cuda(0)?
+    } else {
+        Device::Cpu
+    };
+
+    println!("Loading config...");
+    let config = ModelConfig {
+        encoder_path,
+        decoder_path,
+        vocab_path,
+        device: device.clone(),
+        use_fp8: false, // Not exposed yet in CLI
+    };
+
+    println!("Loading model on {:?}...", device);
+    let model = ParakeetModel::load(config)?;
 
     println!("Transcribing {:?} (mode: {:?})...", audio_path, mode);
     let start = std::time::Instant::now();

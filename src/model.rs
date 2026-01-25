@@ -22,6 +22,15 @@ pub struct TranscriptionResult {
     pub tokens: Vec<TimedToken>,
 }
 
+#[derive(Clone)]
+pub struct ModelConfig {
+    pub encoder_path: std::path::PathBuf,
+    pub decoder_path: std::path::PathBuf,
+    pub vocab_path: std::path::PathBuf,
+    pub device: Device,
+    pub use_fp8: bool,
+}
+
 pub struct ParakeetModel {
     encoder: candle_onnx::onnx::ModelProto,
     decoder: candle_onnx::onnx::ModelProto,
@@ -29,27 +38,31 @@ pub struct ParakeetModel {
     feature_extractor: FeatureExtractor,
     device: Device,
     model_dir: std::path::PathBuf,
+
+    #[allow(dead_code)]
+    config: ModelConfig,
 }
 
 impl ParakeetModel {
-    pub fn load(model_dir: &Path) -> Result<Self> {
-        let encoder_path = model_dir.join("encoder-model.onnx");
-        let decoder_path = model_dir.join("decoder_joint-model.onnx");
-        let vocab_path = model_dir.join("vocab.txt");
-
-        let encoder = candle_onnx::read_file(&encoder_path).context("Failed to load encoder")?;
-        let decoder = candle_onnx::read_file(&decoder_path).context("Failed to load decoder")?;
-        let tokenizer = Tokenizer::load(&vocab_path).context("Failed to load vocab")?;
+    pub fn load(config: ModelConfig) -> Result<Self> {
+        let encoder =
+            candle_onnx::read_file(&config.encoder_path).context("Failed to load encoder")?;
+        let decoder =
+            candle_onnx::read_file(&config.decoder_path).context("Failed to load decoder")?;
+        let tokenizer = Tokenizer::load(&config.vocab_path).context("Failed to load vocab")?;
         let feature_extractor =
             FeatureExtractor::new().context("Failed to create feature extractor")?;
+
+        let model_dir = config.encoder_path.parent().unwrap().to_path_buf();
 
         Ok(Self {
             encoder,
             decoder,
             tokenizer,
             feature_extractor,
-            device: Device::Cpu,
-            model_dir: model_dir.to_path_buf(),
+            device: config.device.clone(),
+            model_dir,
+            config,
         })
     }
 
