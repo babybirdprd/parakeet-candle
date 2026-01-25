@@ -1,3 +1,7 @@
+//! parakeet-candle: A fast, standalone Rust implementation of NVIDIA's Parakeet-TDT ASR models
+//! using the Candle ML framework and ONNX. Supports Int8 quantization and long-form audio
+//! via chunked inference.
+
 pub mod audio;
 pub mod chunking;
 pub mod model;

@@ -101,8 +101,6 @@ impl ParakeetModel {
         let std = (var + 1e-5)?.sqrt()?;
         let features = diff.broadcast_div(&std)?;
 
-        println!("Features Shape: {:?}", features.dims());
-
         let length_val = features.dim(2)? as i64;
         let length = Tensor::from_vec(vec![length_val], (1,), &self.device)?;
 
@@ -174,7 +172,6 @@ impl ParakeetModel {
 
             if token_id != blank_id {
                 // Emit token - DON'T advance frame yet
-                println!("  -> Emitting token: {} at frame {}", token_id, t);
                 collected_tokens.push(token_id);
                 frame_indices.push(t);
                 last_token = token_id;
@@ -201,12 +198,6 @@ impl ParakeetModel {
                 emitted_tokens = 0;
             }
         }
-
-        println!(
-            "Decoding complete. Collected {} tokens.",
-            collected_tokens.len()
-        );
-        println!("Tokens: {:?}", collected_tokens);
 
         // Build timestamped tokens
         // TDT encoder does 8x subsampling, hop_length = 160 samples at 16kHz
