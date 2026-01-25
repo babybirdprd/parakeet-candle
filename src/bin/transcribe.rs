@@ -19,6 +19,7 @@ fn main() -> Result<()> {
     let mut model_slug = "istupakov/parakeet-tdt-0.6b-v3-onnx".to_string();
     let mut use_cuda = false;
     let mut use_int8 = false;
+    let mut use_chunked = false;
 
     let mut i = 2;
     while i < args.len() {
@@ -58,6 +59,10 @@ fn main() -> Result<()> {
             }
             "--int8" => {
                 use_int8 = true;
+                i += 1;
+            }
+            "--chunked" => {
+                use_chunked = true;
                 i += 1;
             }
             _ => i += 1,
@@ -153,7 +158,15 @@ fn main() -> Result<()> {
 
     println!("Transcribing {:?} (mode: {:?})...", audio_path, mode);
     let start = std::time::Instant::now();
-    let result = model.transcribe(&audio_path, mode)?;
+    let result = if use_chunked {
+        model.transcribe_chunked(
+            &parakeet_candle::load_and_resample_wav(&audio_path)?,
+            mode,
+            parakeet_candle::ChunkConfig::default(),
+        )?
+    } else {
+        model.transcribe_wav(&audio_path, mode)?
+    };
     let duration = start.elapsed();
 
     println!("\nTranscription ({:.2?}):", duration);

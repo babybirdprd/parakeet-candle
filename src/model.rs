@@ -66,63 +66,32 @@ impl ParakeetModel {
         })
     }
 
-    pub fn transcribe(
+    pub fn transcribe_wav<P: AsRef<Path>>(
         &self,
-        audio_path: &Path,
+        audio_path: P,
         mode: crate::timestamps::TimestampMode,
     ) -> Result<TranscriptionResult> {
-        // 1. Load Audio
-        let mut reader = hound::WavReader::open(audio_path).context("Failed to open wav file")?;
-        let spec = reader.spec();
-        let source_sr = spec.sample_rate as usize;
-        let target_sr = 16000;
+        let samples = crate::audio::load_and_resample_wav(audio_path)?;
+        self.transcribe(&samples, mode)
+    }
 
-        let samples: Vec<f32> = reader
-            .samples::<i16>()
-            .map(|s| s.unwrap() as f32 / 32768.0)
-            .collect();
+    pub fn transcribe_chunked(
+        &self,
+        samples: &[f32],
+        mode: crate::timestamps::TimestampMode,
+        config: crate::chunking::ChunkConfig,
+    ) -> Result<TranscriptionResult> {
+        crate::chunking::transcribe_chunked(self, samples, mode, config)
+    }
 
-        let samples = if source_sr != target_sr {
-            let ratio = source_sr as f32 / target_sr as f32;
-            let target_len = (samples.len() as f32 / ratio).ceil() as usize;
-            let mut resampled = Vec::with_capacity(target_len);
-
-            if source_sr % target_sr == 0 {
-                // Integer ratio (e.g. 48000 -> 16000), use averaging
-                let step = source_sr / target_sr;
-                for i in 0..target_len {
-                    let start = i * step;
-                    let end = (start + step).min(samples.len());
-                    let sum: f32 = samples[start..end].iter().sum();
-                    let count = (end - start) as f32;
-                    if count > 0.0 {
-                        resampled.push(sum / count);
-                    } else {
-                        resampled.push(0.0);
-                    }
-                }
-            } else {
-                // Linear interpolation for non-integer ratios
-                for i in 0..target_len {
-                    let src_idx = i as f32 * ratio;
-                    let idx0 = src_idx.floor() as usize;
-                    let idx1 = (idx0 + 1).min(samples.len() - 1);
-                    let t = src_idx - idx0 as f32;
-
-                    let s0 = samples.get(idx0).copied().unwrap_or(0.0);
-                    let s1 = samples.get(idx1).copied().unwrap_or(0.0);
-
-                    resampled.push(s0 * (1.0 - t) + s1 * t);
-                }
-            }
-            resampled
-        } else {
-            samples
-        };
-
-        // 2. Extract Features
-        let features = self.feature_extractor.extract(&samples)?; // [1, T, 128]
-                                                                  // Permute to [1, 128, T] for encoder
+    pub fn transcribe(
+        &self,
+        samples: &[f32],
+        mode: crate::timestamps::TimestampMode,
+    ) -> Result<TranscriptionResult> {
+        // 1. Extract Features
+        let features = self.feature_extractor.extract(samples)?; // [1, T, 128]
+                                                                 // Permute to [1, 128, T] for encoder
         let features = features.permute((0, 2, 1))?;
 
         // Instance Normalization (Standardize per feature channel)

@@ -8,7 +8,7 @@ use sysinfo::{ProcessesToUpdate, System};
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let use_int8 = args.contains(&"--int8".to_string());
-    let model_slug = "v2"; // Default for local test
+    let _model_slug = "v2"; // Default for local test
 
     let model_dir = if Path::new("v2").exists() {
         PathBuf::from("v2")
@@ -56,7 +56,7 @@ fn main() -> Result<()> {
         create_silent_wav(&temp_wav, sec as u32)?;
 
         sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-        let start_rss = sys.process(pid).unwrap().memory() / 1024 / 1024; // Bytes -> MB
+        let _start_rss = sys.process(pid).unwrap().memory() / 1024 / 1024; // Bytes -> MB
 
         let start_time = Instant::now();
         let _ = model.transcribe(Path::new(&temp_wav), TimestampMode::Sentences)?;

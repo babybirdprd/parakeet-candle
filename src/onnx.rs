@@ -3,7 +3,7 @@ use candle_core::{DType, Device, Tensor};
 use candle_onnx::onnx::attribute_proto::AttributeType;
 use candle_onnx::onnx::tensor_proto::DataType;
 use candle_onnx::onnx::{self, GraphProto, ModelProto, TensorProto};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -398,6 +398,16 @@ fn simple_eval_(
     values: &mut HashMap<String, Value>,
     base_path: Option<&Path>,
 ) -> Result<()> {
+    let graph_outputs: HashSet<String> = graph.output.iter().map(|o| o.name.clone()).collect();
+    let initializers: HashSet<String> = graph.initializer.iter().map(|i| i.name.clone()).collect();
+
+    let mut last_used = HashMap::new();
+    for (i, node) in graph.node.iter().enumerate() {
+        for input in node.input.iter() {
+            last_used.insert(input.clone(), i);
+        }
+    }
+
     for t in graph.initializer.iter() {
         if !values.contains_key(&t.name) {
             let tensor = load_tensor(t, base_path)?;
@@ -405,7 +415,7 @@ fn simple_eval_(
         }
     }
 
-    for (_i, node) in graph.node.iter().enumerate() {
+    for (i, node) in graph.node.iter().enumerate() {
         let get = |name: &str| -> Result<Value> {
             values
                 .get(name)
@@ -1119,6 +1129,17 @@ fn simple_eval_(
                 values.insert(node.output[0].clone(), out);
             }
             _ => anyhow::bail!("Unsupported op {}", node.op_type),
+        }
+
+        // Cleanup intermediate tensors
+        for input in node.input.iter() {
+            if !graph_outputs.contains(input) && !initializers.contains(input) {
+                if let Some(&last_i) = last_used.get(input) {
+                    if last_i <= i {
+                        values.remove(input);
+                    }
+                }
+            }
         }
     }
     Ok(())

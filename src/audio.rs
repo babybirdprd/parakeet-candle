@@ -1,5 +1,6 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use candle_core::{Device, Tensor};
+use hound::WavReader;
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::f32::consts::PI;
 
@@ -147,5 +148,46 @@ impl FeatureExtractor {
             (1, n_frames, self.n_mels),
             &Device::Cpu,
         )?)
+    }
+}
+pub fn load_and_resample_wav<P: AsRef<std::path::Path>>(path: P) -> Result<Vec<f32>> {
+    let mut reader = WavReader::open(path).context("Failed to open wav file")?;
+    let spec = reader.spec();
+    let source_sr = spec.sample_rate as usize;
+    let target_sr = 16000;
+
+    let samples: Vec<f32> = reader
+        .samples::<i16>()
+        .map(|s| s.unwrap() as f32 / 32768.0)
+        .collect();
+
+    if source_sr != target_sr {
+        let ratio = source_sr as f32 / target_sr as f32;
+        let target_len = (samples.len() as f32 / ratio).ceil() as usize;
+        let mut resampled = Vec::with_capacity(target_len);
+
+        if source_sr % target_sr == 0 {
+            let step = source_sr / target_sr;
+            for i in 0..target_len {
+                let start = i * step;
+                let end = (start + step).min(samples.len());
+                let sum: f32 = samples[start..end].iter().sum();
+                let count = (end - start) as f32;
+                resampled.push(if count > 0.0 { sum / count } else { 0.0 });
+            }
+        } else {
+            for i in 0..target_len {
+                let src_idx = i as f32 * ratio;
+                let idx0 = src_idx.floor() as usize;
+                let idx1 = (idx0 + 1).min(samples.len() - 1);
+                let t = src_idx - idx0 as f32;
+                let s0 = samples.get(idx0).copied().unwrap_or(0.0);
+                let s1 = samples.get(idx1).copied().unwrap_or(0.0);
+                resampled.push(s0 * (1.0 - t) + s1 * t);
+            }
+        }
+        Ok(resampled)
+    } else {
+        Ok(samples)
     }
 }
